@@ -127,6 +127,25 @@ io.on('connection', socket => {
     callback({ ok: true });
   });
 
+  // Sinalização WebRTC restrita aos dois membros da sala.
+  socket.on('rtc-offer', payload => {
+    const room = rooms.get(socket.data.roomCode);
+    if (socket.data.player !== 'host' || !room || room.players.length !== 2 || !payload || payload.type !== 'offer') return;
+    socket.to(room.code).emit('rtc-offer', payload);
+  });
+
+  socket.on('rtc-answer', payload => {
+    const room = rooms.get(socket.data.roomCode);
+    if (socket.data.player !== 'guest' || !room || room.players.length !== 2 || !payload || payload.type !== 'answer') return;
+    socket.to(room.code).emit('rtc-answer', payload);
+  });
+
+  socket.on('rtc-ice', payload => {
+    const room = rooms.get(socket.data.roomCode);
+    if (!room || room.players.length !== 2 || !payload || typeof payload !== 'object') return;
+    socket.to(room.code).emit('rtc-ice', payload);
+  });
+
   socket.on('leave-room', () => leaveRoom(socket));
   socket.on('disconnect', () => leaveRoom(socket));
 });
@@ -134,22 +153,3 @@ io.on('connection', socket => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log('Clássicos Online server listening on port ' + PORT);
 });
-
-
-// Relay de sinalização WebRTC somente entre os dois membros da mesma sala.
-for (const eventName of ['rtc-offer', 'rtc-answer', 'rtc-ice']) {
-  io.on('connection', socket => {
-    socket.on(eventName, payload => {
-      const code = socket.data.roomCode;
-      const room = rooms.get(code);
-      if (!room || room.players.length !== 2 || !payload) return;
-      const allowed = eventName === 'rtc-offer'
-        ? socket.data.player === 'host'
-        : eventName === 'rtc-answer'
-          ? socket.data.player === 'guest'
-          : true;
-      if (!allowed) return;
-      socket.to(code).emit(eventName, payload);
-    });
-  });
-}
