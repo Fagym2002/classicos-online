@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101827">
+  <title>Clássicos Online</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: #101827; color: #f8fafc; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; background:#172338; }
+    h1 { margin:0; font-size:1.15rem; }
+    main { max-width:1100px; margin:auto; padding:14px; }
+    .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:12px; }
+    button, .file-label { border:0; border-radius:10px; padding:11px 14px; background:#2563eb; color:white; font-weight:650; cursor:pointer; }
+    button.secondary, .file-label.secondary { background:#334155; }
+    input[type=file] { display:none; }
+    #status { color:#cbd5e1; font-size:.92rem; }
+    #screen { position:relative; width:100%; aspect-ratio:4/3; max-height:72vh; background:#000; border:1px solid #334155; border-radius:12px; overflow:hidden; }
+    #game { width:100%; height:100%; }
+    #welcome { position:absolute; inset:0; display:grid; place-content:center; text-align:center; padding:24px; color:#cbd5e1; pointer-events:none; }
+    #welcome strong { color:white; font-size:1.2rem; margin-bottom:8px; }
+    .controls { display:flex; justify-content:space-between; align-items:center; gap:18px; margin-top:14px; user-select:none; touch-action:none; }
+    .pad { display:grid; grid-template-columns:repeat(3,52px); grid-template-rows:repeat(3,48px); gap:4px; }
+    .actions { display:flex; gap:10px; align-items:center; }
+    .touch { width:54px; height:48px; padding:0; border-radius:14px; background:#475569; font-size:1.05rem; touch-action:none; }
+    .actions .touch { width:58px; height:58px; border-radius:50%; background:#1d4ed8; }
+    .empty { visibility:hidden; }
+    .hint { color:#94a3b8; font-size:.82rem; line-height:1.45; margin-top:12px; }
+    @media (orientation:landscape) and (max-height:600px) {
+      header { padding:6px 12px; } main { padding:8px 12px; }
+      .toolbar { margin-bottom:6px; }
+      #screen { aspect-ratio:16/9; max-height:calc(100vh - 155px); }
+      .controls { margin-top:6px; }
+      .pad { grid-template-columns:repeat(3,44px); grid-template-rows:repeat(3,36px); }
+      .touch { width:44px; height:36px; }
+      .actions .touch { width:46px; height:46px; }
+      .hint { display:none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🎮 Clássicos Online</h1>
+    <button id="fullscreen" class="secondary" type="button">Tela cheia</button>
+  </header>
+  <main>
+    <div class="toolbar">
+      <label class="file-label" for="rom">Escolher ROM (.smc / .sfc)</label>
+      <input id="rom" type="file" accept=".smc,.sfc,application/octet-stream">
+      <span id="status" role="status">Selecione uma ROM que você possui para começar.</span>
+    </div>
+    <div id="screen">
+      <div id="game"></div>
+      <div id="welcome"><strong>Pronto para jogar?</strong><span>Escolha sua ROM para carregar o emulador.</span></div>
+    </div>
+    <div class="controls" aria-label="Controles de toque">
+      <div class="pad">
+        <button class="touch empty" tabindex="-1" aria-hidden="true"></button>
+        <button class="touch" data-key="ArrowUp" aria-label="Cima">▲</button>
+        <button class="touch empty" tabindex="-1" aria-hidden="true"></button>
+        <button class="touch" data-key="ArrowLeft" aria-label="Esquerda">◀</button>
+        <button class="touch" data-key="ArrowDown" aria-label="Baixo">▼</button>
+        <button class="touch" data-key="ArrowRight" aria-label="Direita">▶</button>
+      </div>
+      <div class="actions">
+        <button class="touch" data-key="KeyZ" aria-label="Botão B">B</button>
+        <button class="touch" data-key="KeyX" aria-label="Botão A">A</button>
+        <button class="touch" data-key="KeyA" aria-label="Botão Y">Y</button>
+        <button class="touch" data-key="KeyS" aria-label="Botão X">X</button>
+      </div>
+    </div>
+    <p class="hint">Controle Xbox: conecte-o ao celular ou computador antes de abrir o jogo. Os botões físicos são detectados pelo navegador quando compatíveis. Os controles na tela também podem ser usados no celular, na horizontal.</p>
+    <p class="hint">Multiplayer online por turnos: em desenvolvimento. Esta versão inicial ainda não cria salas nem sincroniza partidas entre dois jogadores.</p>
+  </main>
+  <script>
+    const statusEl = document.getElementById('status');
+    const welcome = document.getElementById('welcome');
+    const romInput = document.getElementById('rom');
+    const screen = document.getElementById('screen');
+    const pressed = new Set();
+    let gamepadTimer = null;
+
+    function keyEvent(key, type) {
+      const code = key.startsWith('Arrow') ? key : key;
+      const event = new KeyboardEvent(type, { key: key.startsWith('Key') ? key.slice(3).toLowerCase() : key, code, bubbles: true, cancelable: true });
+      document.dispatchEvent(event);
+      window.dispatchEvent(new KeyboardEvent(type, { key: key.startsWith('Key') ? key.slice(3).toLowerCase() : key, code, bubbles: true }));
+    }
+    function press(key) { if (!pressed.has(key)) { pressed.add(key); keyEvent(key, 'keydown'); } }
+    function release(key) { if (pressed.has(key)) { pressed.delete(key); keyEvent(key, 'keyup'); } }
+
+    document.querySelectorAll('[data-key]').forEach(btn => {
+      const key = btn.dataset.key;
+      btn.addEventListener('pointerdown', e => { e.preventDefault(); btn.setPointerCapture?.(e.pointerId); press(key); });
+      ['pointerup','pointercancel','lostpointercapture'].forEach(name => btn.addEventListener(name, () => release(key)));
+      btn.addEventListener('contextmenu', e => e.preventDefault());
+    });
+
+    function pollGamepad() {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = Array.from(pads).find(Boolean);
+      if (pad) {
+        const mapping = [
+          [12,'ArrowUp'], [13,'ArrowDown'], [14,'ArrowLeft'], [15,'ArrowRight'],
+          [0,'KeyZ'], [1,'KeyX'], [2,'KeyA'], [3,'KeyS'],
+          [8,'Shift'], [9,'Enter']
+        ];
+        const active = new Set();
+        mapping.forEach(([index,key]) => {
+          if (pad.buttons[index]?.pressed) { active.add(key); press(key); }
+        });
+        [...pressed].forEach(key => {
+          if (mapping.some(([,mapped]) => mapped === key) && !active.has(key)) release(key);
+        });
+      }
+      gamepadTimer = requestAnimationFrame(pollGamepad);
+    }
+    window.addEventListener('gamepadconnected', () => statusEl.textContent = 'Controle conectado. Carregue sua ROM para jogar.');
+    window.addEventListener('gamepaddisconnected', () => statusEl.textContent = 'Controle desconectado.');
+    if (navigator.getGamepads) pollGamepad();
+
+    document.getElementById('fullscreen').addEventListener('click', async () => {
+      try {
+        if (!document.fullscreenElement) await screen.requestFullscreen();
+        else await document.exitFullscreen();
+        if (screen.orientation?.lock) await screen.orientation.lock('landscape').catch(() => {});
+      } catch { statusEl.textContent = 'A tela cheia não está disponível neste navegador.'; }
+    });
+
+    romInput.addEventListener('change', () => {
+      const file = romInput.files?.[0];
+      if (!file) return;
+      if (!/\.(smc|sfc)$/i.test(file.name)) { statusEl.textContent = 'Escolha um arquivo .smc ou .sfc.'; return; }
+      const romUrl = URL.createObjectURL(file);
+      welcome.style.display = 'none';
+      statusEl.textContent = 'Carregando emulador…';
+      window.EJS_player = '#game';
+      window.EJS_core = 'snes';
+      window.EJS_gameName = file.name.replace(/\.(smc|sfc)$/i, '');
+      window.EJS_gameUrl = romUrl;
+      window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+      window.EJS_startOnLoaded = true;
+      window.EJS_onGameStart = () => { statusEl.textContent = 'Jogo carregado. Divirta-se!'; };
+      window.EJS_onLoad = () => { statusEl.textContent = 'Emulador iniciado. Aguarde o jogo carregar…'; };
+      const old = document.getElementById('emulatorjs-loader');
+      if (old) old.remove();
+      const script = document.createElement('script');
+      script.id = 'emulatorjs-loader';
+      script.src = 'https://cdn.emulatorjs.org/stable/data/loader.js';
+      script.onerror = () => { statusEl.textContent = 'Não foi possível carregar o emulador. Verifique a conexão e tente novamente.'; };
+      document.body.appendChild(script);
+    });
+  </script>
+</body>
+</html>
