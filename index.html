@@ -299,6 +299,15 @@
     const remoteVideo = document.getElementById('remoteVideo');
     let peerConnection = null;
     let localStream = null;
+    const pendingIceCandidates = [];
+
+    async function setRemoteDescriptionAndFlush(pc, description) {
+      await pc.setRemoteDescription(description);
+      while (pendingIceCandidates.length) {
+        const candidate = pendingIceCandidates.shift();
+        try { await pc.addIceCandidate(candidate); } catch {}
+      }
+    }
 
     const rtcConfig = {
       iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
@@ -364,7 +373,7 @@
         if (myRole !== 'guest') return;
         try {
           const pc = createPeer();
-          await pc.setRemoteDescription(offer);
+          await setRemoteDescriptionAndFlush(pc, offer);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           roomSocket.emit('rtc-answer', answer);
@@ -375,11 +384,12 @@
       });
       roomSocket.on('rtc-answer', async answer => {
         if (myRole !== 'host' || !peerConnection) return;
-        try { await peerConnection.setRemoteDescription(answer); }
+        try { await setRemoteDescriptionAndFlush(peerConnection, answer); }
         catch (error) { streamStatus.textContent = 'Falha ao concluir conexão: ' + (error.message || error); }
       });
       roomSocket.on('rtc-ice', async candidate => {
-        if (!peerConnection || !candidate) return;
+        if (!candidate) return;
+        if (!peerConnection?.remoteDescription) { pendingIceCandidates.push(candidate); return; }
         try { await peerConnection.addIceCandidate(candidate); } catch {}
       });
     }
