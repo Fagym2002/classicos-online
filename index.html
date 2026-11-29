@@ -48,15 +48,18 @@
   <main>
 
     <section id="multiplayer" style="margin:0 0 14px;padding:14px;border:1px solid #334155;border-radius:12px;background:#172338">
-      <h2 style="margin:0 0 10px;font-size:1rem">🌐 Multiplayer online — por turnos</h2>
+      <h2 style="margin:0 0 10px;font-size:1rem">🌐 Multiplayer online — transmissão e controle remoto</h2>
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
         <button id="createRoom" type="button">Criar sala</button>
         <input id="roomCode" maxlength="6" placeholder="Código da sala" aria-label="Código da sala" style="width:145px;padding:10px;border-radius:9px;border:1px solid #475569;background:#0f172a;color:white;text-transform:uppercase">
         <button id="joinRoom" class="secondary" type="button">Entrar na sala</button>
         <button id="passTurn" class="secondary" type="button" disabled>Passar a vez</button>
+        <button id="startStream" type="button" disabled>Iniciar transmissão</button>
       </div>
       <p id="roomStatus" role="status" style="margin:10px 0 4px;color:#cbd5e1">Conectando ao servidor…</p>
       <p id="roomInfo" style="margin:0;color:#94a3b8;font-size:.85rem">Crie uma sala e compartilhe o código com seu amigo.</p>
+      <p id="streamStatus" role="status" style="margin:8px 0;color:#cbd5e1;font-size:.9rem">A transmissão ainda não começou.</p>
+      <video id="remoteVideo" autoplay playsinline controls style="display:none;width:100%;max-height:55vh;background:#000;border-radius:10px;margin-top:8px"></video>
     </section>
 
     <div class="toolbar">
@@ -85,7 +88,7 @@
       </div>
     </div>
     <p class="hint">Controle Xbox: conecte-o ao celular ou computador antes de abrir o jogo. Os botões físicos são detectados pelo navegador quando compatíveis. Os controles na tela também podem ser usados no celular, na horizontal.</p>
-    <p class="hint">Multiplayer online por turnos: em desenvolvimento. Esta versão inicial ainda não cria salas nem sincroniza partidas entre dois jogadores.</p>
+    <p class="hint">Protótipo: o anfitrião transmite o jogo e o convidado envia comandos remotamente. A troca automática de vez após a derrota ainda será implementada e testada.</p>
   </main>
   <script src="/socket.io/socket.io.js"></script>
   <script>
@@ -277,7 +280,7 @@
     press = function(key) {
       originalPress(key);
       const button = localButtons[key];
-      if (button && roomSocket?.connected && myRole && roomPlayers === 2 && activePlayer === myRole) {
+      if (button && roomSocket?.connected && myRole === 'guest' && roomPlayers === 2 && activePlayer === myRole) {
         roomSocket.emit('player-input', { button, pressed: true });
       }
     };
@@ -286,6 +289,107 @@
       const button = localButtons[key];
       if (button && roomSocket?.connected && myRole && roomPlayers === 2 && activePlayer === myRole) {
         roomSocket.emit('player-input', { button, pressed: false });
+      }
+    };
+
+
+    // Transmissão WebRTC: anfitrião compartilha o canvas do emulador; convidado envia comandos.
+    const startStreamBtn = document.getElementById('startStream');
+    const streamStatus = document.getElementById('streamStatus');
+    const remoteVideo = document.getElementById('remoteVideo');
+    let peerConnection = null;
+    let localStream = null;
+
+    const rtcConfig = {
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+    };
+
+    function closePeer() {
+      if (peerConnection) peerConnection.close();
+      peerConnection = null;
+      if (remoteVideo) {
+        remoteVideo.srcObject = null;
+        remoteVideo.style.display = 'none';
+      }
+    }
+
+    function createPeer() {
+      closePeer();
+      peerConnection = new RTCPeerConnection(rtcConfig);
+      peerConnection.onicecandidate = event => {
+        if (event.candidate && roomSocket?.connected) {
+          roomSocket.emit('rtc-ice', event.candidate);
+        }
+      };
+      peerConnection.onconnectionstatechange = () => {
+        streamStatus.textContent = 'Conexão de vídeo: ' + peerConnection.connectionState;
+      };
+      peerConnection.ontrack = event => {
+        remoteVideo.srcObject = event.streams[0];
+        remoteVideo.style.display = 'block';
+        remoteVideo.play().catch(() => {});
+        streamStatus.textContent = 'Você está assistindo à partida ao vivo.';
+      };
+      return peerConnection;
+    }
+
+    startStreamBtn.addEventListener('click', async () => {
+      if (myRole !== 'host' || roomPlayers !== 2) {
+        streamStatus.textContent = 'Crie a sala e aguarde seu amigo entrar antes de iniciar.';
+        return;
+      }
+      try {
+        const canvas = document.querySelector('#game canvas');
+        if (canvas && typeof canvas.captureStream === 'function') {
+          localStream = canvas.captureStream(30);
+        } else if (navigator.mediaDevices?.getDisplayMedia) {
+          localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+        } else {
+          throw new Error('Este navegador não oferece captura de tela/canvas.');
+        }
+        const pc = createPeer();
+        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        roomSocket.emit('rtc-offer', offer);
+        streamStatus.textContent = 'Enviando a transmissão para seu amigo…';
+        startStreamBtn.disabled = true;
+      } catch (error) {
+        streamStatus.textContent = 'Não foi possível iniciar a transmissão: ' + (error.message || error);
+      }
+    });
+
+    if (roomSocket) {
+      roomSocket.on('rtc-offer', async offer => {
+        if (myRole !== 'guest') return;
+        try {
+          const pc = createPeer();
+          await pc.setRemoteDescription(offer);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          roomSocket.emit('rtc-answer', answer);
+          streamStatus.textContent = 'Conectando ao vídeo do anfitrião…';
+        } catch (error) {
+          streamStatus.textContent = 'Falha ao receber transmissão: ' + (error.message || error);
+        }
+      });
+      roomSocket.on('rtc-answer', async answer => {
+        if (myRole !== 'host' || !peerConnection) return;
+        try { await peerConnection.setRemoteDescription(answer); }
+        catch (error) { streamStatus.textContent = 'Falha ao concluir conexão: ' + (error.message || error); }
+      });
+      roomSocket.on('rtc-ice', async candidate => {
+        if (!peerConnection || !candidate) return;
+        try { await peerConnection.addIceCandidate(candidate); } catch {}
+      });
+    }
+
+    const originalRefreshRoomUI = refreshRoomUI;
+    refreshRoomUI = function() {
+      originalRefreshRoomUI();
+      startStreamBtn.disabled = !(myRole === 'host' && roomPlayers === 2 && !localStream);
+      if (myRole === 'guest' && roomPlayers === 2 && !remoteVideo.srcObject) {
+        streamStatus.textContent = 'Aguardando o anfitrião iniciar a transmissão.';
       }
     };
 
