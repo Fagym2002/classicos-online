@@ -134,3 +134,22 @@ io.on('connection', socket => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log('Clássicos Online server listening on port ' + PORT);
 });
+
+
+// Relay de sinalização WebRTC somente entre os dois membros da mesma sala.
+for (const eventName of ['rtc-offer', 'rtc-answer', 'rtc-ice']) {
+  io.on('connection', socket => {
+    socket.on(eventName, payload => {
+      const code = socket.data.roomCode;
+      const room = rooms.get(code);
+      if (!room || room.players.length !== 2 || !payload) return;
+      const allowed = eventName === 'rtc-offer'
+        ? socket.data.player === 'host'
+        : eventName === 'rtc-answer'
+          ? socket.data.player === 'guest'
+          : true;
+      if (!allowed) return;
+      socket.to(code).emit(eventName, payload);
+    });
+  });
+}
