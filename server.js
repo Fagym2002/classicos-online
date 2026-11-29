@@ -37,6 +37,7 @@ function leaveRoom(socket) {
   const code = socket.data.roomCode;
   if (!code) return;
   const room = rooms.get(code);
+  const leavingRole = socket.data.player;
   socket.data.roomCode = null;
   socket.data.player = null;
   if (!room) return;
@@ -50,7 +51,7 @@ function leaveRoom(socket) {
   }
 
   // If the active player leaves, the remaining player becomes active.
-  if (room.activePlayer === socket.data.player) {
+  if (room.activePlayer === leavingRole) {
     room.activePlayer = room.players[0].role;
   }
   io.to(code).emit('room-update', publicRoom(room));
