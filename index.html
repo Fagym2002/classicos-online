@@ -46,6 +46,19 @@
     <button id="fullscreen" class="secondary" type="button">Tela cheia</button>
   </header>
   <main>
+
+    <section id="multiplayer" style="margin:0 0 14px;padding:14px;border:1px solid #334155;border-radius:12px;background:#172338">
+      <h2 style="margin:0 0 10px;font-size:1rem">🌐 Multiplayer online — por turnos</h2>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <button id="createRoom" type="button">Criar sala</button>
+        <input id="roomCode" maxlength="6" placeholder="Código da sala" aria-label="Código da sala" style="width:145px;padding:10px;border-radius:9px;border:1px solid #475569;background:#0f172a;color:white;text-transform:uppercase">
+        <button id="joinRoom" class="secondary" type="button">Entrar na sala</button>
+        <button id="passTurn" class="secondary" type="button" disabled>Passar a vez</button>
+      </div>
+      <p id="roomStatus" role="status" style="margin:10px 0 4px;color:#cbd5e1">Conectando ao servidor…</p>
+      <p id="roomInfo" style="margin:0;color:#94a3b8;font-size:.85rem">Crie uma sala e compartilhe o código com seu amigo.</p>
+    </section>
+
     <div class="toolbar">
       <label class="file-label" for="rom">Escolher ROM (.smc / .sfc)</label>
       <input id="rom" type="file" accept=".smc,.sfc,application/octet-stream">
@@ -74,6 +87,7 @@
     <p class="hint">Controle Xbox: conecte-o ao celular ou computador antes de abrir o jogo. Os botões físicos são detectados pelo navegador quando compatíveis. Os controles na tela também podem ser usados no celular, na horizontal.</p>
     <p class="hint">Multiplayer online por turnos: em desenvolvimento. Esta versão inicial ainda não cria salas nem sincroniza partidas entre dois jogadores.</p>
   </main>
+  <script src="/socket.io/socket.io.js"></script>
   <script>
     const statusEl = document.getElementById('status');
     const welcome = document.getElementById('welcome');
@@ -152,6 +166,129 @@
       script.onerror = () => { statusEl.textContent = 'Não foi possível carregar o emulador. Verifique a conexão e tente novamente.'; };
       document.body.appendChild(script);
     });
+
+    // Multiplayer: salas e alternância de turnos via Socket.IO.
+    const roomStatus = document.getElementById('roomStatus');
+    const roomInfo = document.getElementById('roomInfo');
+    const createRoomBtn = document.getElementById('createRoom');
+    const joinRoomBtn = document.getElementById('joinRoom');
+    const passTurnBtn = document.getElementById('passTurn');
+    const roomCodeInput = document.getElementById('roomCode');
+    let roomSocket = null;
+    let myRole = null;
+    let activePlayer = null;
+    let roomPlayers = 0;
+
+    const remoteKeys = {
+      up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
+      a: 'KeyX', b: 'KeyZ', x: 'KeyS', y: 'KeyA', start: 'Enter', select: 'Shift'
+    };
+    const localButtons = {
+      ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left', ArrowRight:'right',
+      KeyX:'a', KeyZ:'b', KeyS:'x', KeyA:'y', Enter:'start', Shift:'select'
+    };
+
+    function refreshRoomUI() {
+      const connected = roomSocket?.connected;
+      if (!connected) {
+        roomStatus.textContent = 'Desconectado do servidor. Tentando reconectar…';
+        passTurnBtn.disabled = true;
+        return;
+      }
+      if (!myRole) {
+        roomStatus.textContent = 'Conectado ao servidor. Crie uma sala ou entre com um código.';
+        roomInfo.textContent = 'Compartilhe o código da sala com seu amigo.';
+      } else {
+        const turnText = activePlayer === myRole ? 'Sua vez de jogar.' : 'Vez do outro jogador.';
+        roomStatus.textContent = roomPlayers === 2 ? 'Dois jogadores conectados. ' + turnText : 'Sala criada. Aguardando o segundo jogador…';
+        roomInfo.textContent = 'Sala: ' + (roomCodeInput.value || '—') + ' | Você é: ' + (myRole === 'host' ? 'Jogador 1' : 'Jogador 2') + ' | Jogadores: ' + roomPlayers + '/2';
+      }
+      passTurnBtn.disabled = !(roomPlayers === 2 && activePlayer === myRole);
+    }
+
+    if (typeof window.io === 'function') {
+      roomSocket = window.io();
+      roomSocket.on('connect', refreshRoomUI);
+      roomSocket.on('disconnect', refreshRoomUI);
+      roomSocket.on('room-update', state => {
+        roomPlayers = state.players;
+        activePlayer = state.activePlayer;
+        if (state.code) roomCodeInput.value = state.code;
+        refreshRoomUI();
+      });
+      roomSocket.on('turn-changed', state => {
+        activePlayer = state.activePlayer;
+        refreshRoomUI();
+      });
+      roomSocket.on('peer-left', () => {
+        roomPlayers = 1;
+        refreshRoomUI();
+      });
+      roomSocket.on('remote-input', data => {
+        if (data && remoteKeys[data.button]) {
+          if (data.pressed) press(remoteKeys[data.button]);
+          else release(remoteKeys[data.button]);
+        }
+      });
+    } else {
+      roomStatus.textContent = 'Não foi possível carregar o cliente Socket.IO. Atualize a página.';
+    }
+
+    createRoomBtn.addEventListener('click', () => {
+      if (!roomSocket?.connected) return roomStatus.textContent = 'Servidor ainda não conectado. Aguarde e tente novamente.';
+      roomSocket.emit('create-room', result => {
+        if (!result?.ok) return roomStatus.textContent = result?.error || 'Não foi possível criar a sala.';
+        myRole = result.role;
+        roomPlayers = result.room.players;
+        activePlayer = result.room.activePlayer;
+        roomCodeInput.value = result.room.code;
+        refreshRoomUI();
+      });
+    });
+
+    joinRoomBtn.addEventListener('click', () => {
+      const code = roomCodeInput.value.trim().toUpperCase();
+      if (!code) return roomStatus.textContent = 'Digite o código que seu amigo compartilhou.';
+      if (!roomSocket?.connected) return roomStatus.textContent = 'Servidor ainda não conectado. Aguarde e tente novamente.';
+      roomSocket.emit('join-room', code, result => {
+        if (!result?.ok) return roomStatus.textContent = result?.error || 'Não foi possível entrar na sala.';
+        myRole = result.role;
+        roomPlayers = result.room.players;
+        activePlayer = result.room.activePlayer;
+        roomCodeInput.value = result.room.code;
+        refreshRoomUI();
+      });
+    });
+
+    passTurnBtn.addEventListener('click', () => {
+      if (!roomSocket?.connected) return;
+      roomSocket.emit('pass-turn', result => {
+        if (!result?.ok) roomStatus.textContent = result?.error || 'Não foi possível passar a vez.';
+        else {
+          activePlayer = result.activePlayer;
+          refreshRoomUI();
+        }
+      });
+    });
+
+    // Encaminha os comandos locais ao outro navegador durante a vez do jogador.
+    const originalPress = press;
+    const originalRelease = release;
+    press = function(key) {
+      originalPress(key);
+      const button = localButtons[key];
+      if (button && roomSocket?.connected && myRole && roomPlayers === 2 && activePlayer === myRole) {
+        roomSocket.emit('player-input', { button, pressed: true });
+      }
+    };
+    release = function(key) {
+      originalRelease(key);
+      const button = localButtons[key];
+      if (button && roomSocket?.connected && myRole && roomPlayers === 2 && activePlayer === myRole) {
+        roomSocket.emit('player-input', { button, pressed: false });
+      }
+    };
+
   </script>
 </body>
 </html>
